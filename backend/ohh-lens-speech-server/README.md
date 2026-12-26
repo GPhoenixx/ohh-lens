@@ -134,6 +134,18 @@ export FUNASR_HUB="ms"
 
 Use `cpu` if you need a fallback on a machine where `mps` is unavailable. Set `FUNASR_HUB="ms"` if you want ModelScope instead of the default HuggingFace source.
 
+## Web client
+
+With the server running, open `http://127.0.0.1:8765/` in Chrome or Edge. The
+server serves the page from `app/web`, so there is no build step. The page uses
+the same `/ws/transcribe` protocol as the macOS app.
+
+- **Microphone** captures the default input device.
+- **Tab audio** captures a shared tab. Turn on audio sharing in the browser dialog.
+- **Floating captions** opens an always-on-top caption window.
+
+Browsers only allow audio capture on `localhost`, `127.0.0.1`, or HTTPS.
+
 ## Check health
 
 ```bash

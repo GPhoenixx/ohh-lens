@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Ohh Lens</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="style.css">
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>Live Subtitles</h1>
+      <span id="status" role="status"></span>
+      <meter id="level" min="0" max="1" aria-label="Input level" hidden></meter>
+      <button id="pip" type="button">Floating captions</button>
+    </header>
+
+    <main>
+      <div id="idle">
+        <h2>Ready when you are</h2>
+        <p>Pick a microphone or a browser tab, then start listening.</p>
+      </div>
+      <div id="columns" hidden>
+        <section>
+          <h2>Transcript</h2>
+          <div id="transcript" class="scroll" tabindex="0"></div>
+        </section>
+        <section>
+          <h2>Translation</h2>
+          <div id="translations" class="scroll" tabindex="0"></div>
+        </section>
+      </div>
+      <p id="error" role="alert" hidden></p>
+    </main>
+
+    <footer>
+      <fieldset id="settings">
+        <legend class="visually-hidden">Session settings</legend>
+        <div class="segmented">
+          <label><input type="radio" name="source" value="mic" checked><span>Microphone</span></label>
+          <label><input type="radio" name="source" value="tab"><span>Tab audio</span></label>
+        </div>
+        <label id="microphone-field">From <select id="microphone"></select></label>
+        <label>Spoken <select id="source-language"></select></label>
+        <label>Translate to <select id="target-language"></select></label>
+      </fieldset>
+      <button id="toggle" type="button" class="primary"></button>
+    </footer>
+  </body>
+</html>

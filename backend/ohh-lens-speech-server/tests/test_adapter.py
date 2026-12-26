@@ -61,6 +61,31 @@ def test_adapter_logs_model_load_configuration(monkeypatch, caplog):
     assert "device=cpu" in caplog.text
 
 
+def test_adapter_loads_qwen_on_mps_with_fp32(monkeypatch):
+    fake_funasr = types.SimpleNamespace(AutoModel=CapturingAutoModel)
+    monkeypatch.setitem(sys.modules, "funasr", fake_funasr)
+    monkeypatch.setattr("app.funasr.adapter.find_spec", lambda name: object())
+    CapturingAutoModel.calls = []
+
+    adapter = FunASRStreamingAdapter(
+        model_name="Qwen/Qwen3-ASR-1.7B",
+        device="mps",
+        hub="hf",
+        vad_model_name="",
+    )
+
+    adapter.load()
+
+    assert CapturingAutoModel.calls == [
+        {
+            "model": "Qwen/Qwen3-ASR-1.7B",
+            "device": "mps",
+            "hub": "hf",
+            "dtype": "fp32",
+        }
+    ]
+
+
 def test_adapter_raises_clear_error_for_qwen_models_without_qwen_asr(monkeypatch):
     fake_funasr = types.SimpleNamespace(AutoModel=CapturingAutoModel)
     monkeypatch.setitem(sys.modules, "funasr", fake_funasr)
@@ -121,6 +146,38 @@ def test_adapter_fun_asr_nano_accepts_streaming_silence_without_typeerror():
     results = adapter.push_audio("session-nano", b"\x00\x00" * 9600, is_final=False)
 
     assert results == []
+
+
+def test_adapter_warns_when_qwen_returns_an_empty_transcript(caplog):
+    adapter = FunASRStreamingAdapter(
+        model_name="Qwen/Qwen3-ASR-1.7B",
+        device="mps",
+        vad_model_name="",
+    )
+    adapter._model = FakeModel(responses=[[{"text": ""}]])
+    adapter.begin("session-empty", language="en")
+    caplog.set_level(logging.WARNING)
+
+    results = adapter.push_audio("session-empty", b"\x00\x01" * 9600, is_final=False)
+
+    assert results == []
+    assert "Qwen ASR returned no transcript" in caplog.text
+    assert "dtype=fp32" in caplog.text
+
+
+def test_adapter_does_not_send_empty_audio_to_qwen_when_stopping():
+    adapter = FunASRStreamingAdapter(
+        model_name="Qwen/Qwen3-ASR-0.6B",
+        device="mps",
+        vad_model_name="",
+    )
+    model = FakeModel(responses=[[{"text": "hello"}]])
+    adapter._model = model
+    adapter.begin("session-stop", language="en")
+    adapter.push_audio("session-stop", b"\x00\x01" * 9600, is_final=False)
+
+    assert adapter.push_audio("session-stop", b"", is_final=True) == []
+    assert len(model.calls) == 1
 
 
 def test_adapter_passes_streaming_runtime_config_and_reuses_session_cache():

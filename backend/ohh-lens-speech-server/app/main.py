@@ -1,8 +1,10 @@
 from contextlib import asynccontextmanager
 import logging
+from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from app.api.health import build_health_router
 from app.api.ws import build_ws_router
@@ -16,6 +18,7 @@ from app.funasr.adapter import (
 
 
 logger = logging.getLogger(__name__)
+WEB_DIR = Path(__file__).parent / "web"
 
 
 def _bytes_per_sample(sample_format: str) -> int:
@@ -88,6 +91,8 @@ def _create_app(
 
     app.include_router(build_health_router(settings, active_adapter))
     app.include_router(build_ws_router(session_manager, active_adapter))
+    # Mounted last: "/" matches every path the API routers did not claim.
+    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
     return app
 
 

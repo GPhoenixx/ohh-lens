@@ -100,6 +100,10 @@ class FunASRStreamingAdapter:
         }
         if self.hub:
             model_kwargs["hub"] = self.hub
+        if self._is_qwen_asr_model() and self.device.startswith("mps"):
+            # qwen-asr defaults to bfloat16. On Apple MPS that silently generates
+            # EOS with an empty transcript; Qwen inference is correct in fp32.
+            model_kwargs["dtype"] = "fp32"
         if self._requires_trust_remote_code():
             model_kwargs["trust_remote_code"] = True
         logger.info(
@@ -207,6 +211,10 @@ class FunASRStreamingAdapter:
         session: "StreamingSessionState",
         is_final: bool,
     ) -> list[StreamingResult]:
+        if self._is_qwen_asr_model() and len(audio) == 0:
+            # Qwen keeps no streaming cache to flush and crashes on empty input.
+            return []
+
         if self._requires_torch_audio_input():
             import torch
 
@@ -225,7 +233,19 @@ class FunASRStreamingAdapter:
             decoder_chunk_look_back=self.decoder_chunk_look_back,
         )
         session.asr_started = True
-        return self._coerce_results(raw_result)
+        results = self._coerce_results(raw_result)
+        if self._is_qwen_asr_model() and not results:
+            logger.warning(
+                "Qwen ASR returned no transcript session=%s audio_samples=%d "
+                "is_final=%s device=%s dtype=%s raw_result=%r",
+                session_id,
+                len(audio),
+                is_final,
+                self.device,
+                "fp32" if self.device.startswith("mps") else "default",
+                raw_result,
+            )
+        return results
 
     @staticmethod
     def _audio_rms(audio: "np.ndarray") -> float:
