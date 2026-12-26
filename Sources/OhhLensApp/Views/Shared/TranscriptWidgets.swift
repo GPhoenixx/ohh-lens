@@ -1,4 +1,117 @@
+import AppKit
 import SwiftUI
+
+@MainActor
+struct ScrollViewListener: NSViewRepresentable {
+    @Binding var isAtBottom: Bool
+    var tolerance: CGFloat = 20.0
+
+    func makeNSView(context: Context) -> NSView {
+        let view = ListenerNSView()
+        view.onScroll = { @MainActor scrollView in
+            context.coordinator.checkIsAtBottom(scrollView: scrollView, isAtBottom: $isAtBottom, tolerance: tolerance)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let listenerView = nsView as? ListenerNSView, let scrollView = listenerView.findScrollView() {
+            context.coordinator.checkIsAtBottom(scrollView: scrollView, isAtBottom: $isAtBottom, tolerance: tolerance)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    @MainActor
+    final class Coordinator {
+        func checkIsAtBottom(scrollView: NSScrollView, isAtBottom: Binding<Bool>, tolerance: CGFloat) {
+            let documentHeight = scrollView.documentView?.bounds.height ?? 0
+            let clipBounds = scrollView.contentView.bounds
+            let visibleHeight = clipBounds.height
+            let scrollY = clipBounds.origin.y
+            let isFlipped = scrollView.documentView?.isFlipped ?? true
+
+            let distanceToBottom: CGFloat
+            if isFlipped {
+                distanceToBottom = documentHeight - (scrollY + visibleHeight)
+            } else {
+                distanceToBottom = scrollY
+            }
+
+            let atBottom = distanceToBottom <= tolerance || documentHeight <= visibleHeight
+
+            if isAtBottom.wrappedValue != atBottom {
+                isAtBottom.wrappedValue = atBottom
+            }
+        }
+    }
+
+    @MainActor
+    private final class ListenerNSView: NSView {
+        var onScroll: (@MainActor (NSScrollView) -> Void)?
+        nonisolated(unsafe) private var observer: (any NSObjectProtocol)?
+
+        func findScrollView() -> NSScrollView? {
+            if let sv = enclosingScrollView {
+                return sv
+            }
+            var current: NSView? = superview
+            while let view = current {
+                if let sv = view as? NSScrollView {
+                    return sv
+                }
+                for subview in view.subviews {
+                    if let sv = subview as? NSScrollView {
+                        return sv
+                    }
+                }
+                current = view.superview
+            }
+            return nil
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            setupNotification()
+        }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            setupNotification()
+        }
+
+        private func setupNotification() {
+            if let observer {
+                NotificationCenter.default.removeObserver(observer)
+                self.observer = nil
+            }
+
+            guard let scrollView = findScrollView() else { return }
+            scrollView.contentView.postsBoundsChangedNotifications = true
+
+            observer = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: scrollView.contentView,
+                queue: .main
+            ) { [weak self, weak scrollView] _ in
+                guard let self, let scrollView else { return }
+                MainActor.assumeIsolated {
+                    self.onScroll?(scrollView)
+                }
+            }
+
+            onScroll?(scrollView)
+        }
+
+        deinit {
+            if let observer {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+    }
+}
 
 enum LiveCaptionAutoScrollTrigger {
     static func shouldScroll(from previousLines: [String], to nextLines: [String]) -> Bool {
@@ -160,6 +273,8 @@ struct LiveCaptionViewport: View {
     let idleMessage: String
     let lastError: String?
     @State private var previousVisibleCaptionLines: [String] = []
+    @State private var isLiveColumnAtBottom = true
+    @State private var isTranslationColumnAtBottom = true
 
     private let bottomScrollAnchorID = "live-caption-bottom-anchor"
     private let translationBottomScrollAnchorID = "translation-caption-bottom-anchor"
@@ -209,15 +324,19 @@ struct LiveCaptionViewport: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    Text(liveTranscriptText)
-                        .font(.system(size: 24, weight: .semibold))
-                        .foregroundStyle(AppTheme.ColorToken.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(liveTranscriptText)
+                            .font(.system(size: 24, weight: .semibold))
+                            .foregroundStyle(AppTheme.ColorToken.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
 
-                    Color.clear
-                        .frame(height: 1)
-                        .id(bottomScrollAnchorID)
+                        Color.clear
+                            .frame(height: 1)
+                            .id(bottomScrollAnchorID)
+                    }
+                    .background(ScrollViewListener(isAtBottom: $isLiveColumnAtBottom))
                 }
                 .scrollIndicators(.hidden)
                 .onAppear {
@@ -231,7 +350,7 @@ struct LiveCaptionViewport: View {
                     )
                     previousVisibleCaptionLines = nextLines
 
-                    guard shouldScroll else {
+                    guard shouldScroll, isLiveColumnAtBottom else {
                         return
                     }
 
@@ -267,6 +386,7 @@ struct LiveCaptionViewport: View {
                                         .foregroundStyle(AppTheme.ColorToken.textPrimary)
                                 }
                                 .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
                             }
                         }
 
@@ -275,12 +395,17 @@ struct LiveCaptionViewport: View {
                             .id(translationBottomScrollAnchorID)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(ScrollViewListener(isAtBottom: $isTranslationColumnAtBottom))
                 }
                 .scrollIndicators(.hidden)
                 .onAppear {
                     proxy.scrollTo(translationBottomScrollAnchorID, anchor: .bottom)
                 }
                 .onChange(of: translatedCaptionPairs, initial: false) { _, _ in
+                    guard isTranslationColumnAtBottom else {
+                        return
+                    }
+
                     withAnimation(.easeOut(duration: 0.18)) {
                         proxy.scrollTo(translationBottomScrollAnchorID, anchor: .bottom)
                     }
@@ -348,6 +473,9 @@ private struct LiveStatusBadge: View {
 struct ConversationViewport: View {
     let rows: [ConversationRow]
     let partialText: String
+    @State private var isAtBottom = true
+
+    private let bottomAnchorID = "conversation-bottom-anchor"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -369,27 +497,49 @@ struct ConversationViewport: View {
                     message: "Start listening to watch speaker-grouped transcript bubbles appear here."
                 )
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(rows) { row in
-                            ConversationBubble(row: row)
-                        }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(rows) { row in
+                                ConversationBubble(row: row)
+                            }
 
-                        if partialText.isEmpty == false {
-                            ConversationBubble(
-                                row: ConversationRow(
-                                    id: "conversation-draft",
-                                    speaker: rows.last?.speaker ?? "Speaker A",
-                                    text: partialText,
-                                    timestampLabel: nil,
-                                    isPrimarySpeaker: rows.last?.isPrimarySpeaker ?? true
-                                ),
-                                isDraft: true
-                            )
+                            if partialText.isEmpty == false {
+                                ConversationBubble(
+                                    row: ConversationRow(
+                                        id: "conversation-draft",
+                                        speaker: rows.last?.speaker ?? "Speaker A",
+                                        text: partialText,
+                                        timestampLabel: nil,
+                                        isPrimarySpeaker: rows.last?.isPrimarySpeaker ?? true
+                                    ),
+                                    isDraft: true
+                                )
+                            }
+
+                            Color.clear
+                                .frame(height: 1)
+                                .id(bottomAnchorID)
+                        }
+                        .background(ScrollViewListener(isAtBottom: $isAtBottom))
+                    }
+                    .scrollIndicators(.hidden)
+                    .onAppear {
+                        proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+                    }
+                    .onChange(of: rows, initial: false) { _, _ in
+                        guard isAtBottom else { return }
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: partialText, initial: false) { _, _ in
+                        guard isAtBottom else { return }
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo(bottomAnchorID, anchor: .bottom)
                         }
                     }
                 }
-                .scrollIndicators(.hidden)
             }
         }
     }
@@ -422,6 +572,7 @@ struct ConversationBubble: View {
                 .foregroundStyle(AppTheme.ColorToken.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .textSelection(.enabled)
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(

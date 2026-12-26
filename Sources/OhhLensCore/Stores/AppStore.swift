@@ -281,30 +281,26 @@ public final class AppStore {
     }
 
     public func stopListening() {
+        guard isListening || liveTranscriptState.phase == .connecting || liveTranscriptState.phase == .streaming else {
+            return
+        }
+
         let client = streamingClient
         liveTranscriptState.phase = .stopping
-        streamingTask?.cancel()
-        streamingTask = nil
-        streamingClient = nil
         audioCaptureService?.stop()
         audioCaptureService = nil
         activeCaptureMode = nil
         isListening = false
         captureLevel = AudioLevelSnapshot()
-        statusText = "Idle"
-        backendStatusText = "Backend idle"
+        statusText = "Finishing transcript"
+        backendStatusText = "Finishing backend transcript"
 
+        // Keep the streaming task, client, transcript state, and current session alive.
+        // The backend may emit its final transcript and translation only after `stop`.
         Task {
             await streamingChunkSender.reset()
             await client?.stopSession()
         }
-
-        if let currentSession, currentSession.segments.isEmpty == false {
-            appendHistorySession(currentSession)
-        }
-
-        currentSession = nil
-        liveTranscriptState = LiveTranscriptState()
     }
 
     public func updateBackendStatus(_ text: String) {

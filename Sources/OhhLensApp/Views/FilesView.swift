@@ -239,6 +239,7 @@ struct FilesView: View {
                                 .foregroundStyle(AppTheme.ColorToken.textPrimary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+                        .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(16)
                         .background(

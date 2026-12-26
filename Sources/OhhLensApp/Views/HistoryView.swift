@@ -139,6 +139,7 @@ struct HistoryView: View {
                                         .foregroundStyle(AppTheme.ColorToken.textPrimary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
+                                .textSelection(.enabled)
                                 .padding(16)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(

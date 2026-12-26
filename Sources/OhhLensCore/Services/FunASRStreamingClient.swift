@@ -4,6 +4,7 @@ public actor FunASRStreamingClient: FunASRStreamingServicing {
     private let webSocketURL: URL
     private let session: URLSession
     private var task: URLSessionWebSocketTask?
+    private var isStopping = false
 
     public init(
         webSocketURL: URL = URL(string: "ws://127.0.0.1:8765/ws/transcribe")!,
@@ -16,6 +17,7 @@ public actor FunASRStreamingClient: FunASRStreamingServicing {
     public func startSession(language: String, targetLanguage: String) async throws {
         let task = session.webSocketTask(with: webSocketURL)
         self.task = task
+        isStopping = false
         task.resume()
 
         let payload = try Self.startMessage(language: language, targetLanguage: targetLanguage)
@@ -31,13 +33,18 @@ public actor FunASRStreamingClient: FunASRStreamingServicing {
     }
 
     public func stopSession() async {
-        guard let task else {
+        guard let task, isStopping == false else {
             return
         }
 
-        try? await task.send(.string(#"{"type":"stop"}"#))
-        task.cancel(with: .goingAway, reason: nil)
-        self.task = nil
+        isStopping = true
+        do {
+            try await task.send(.string(#"{"type":"stop"}"#))
+        } catch {
+            task.cancel(with: .goingAway, reason: nil)
+            self.task = nil
+            isStopping = false
+        }
     }
 
     public func nextEvent() async throws -> FunASRStreamingEvent {
@@ -47,14 +54,23 @@ public actor FunASRStreamingClient: FunASRStreamingServicing {
 
         let message = try await task.receive()
 
+        let event: FunASRStreamingEvent
         switch message {
         case .string(let string):
-            return try Self.decodeEvent(from: Data(string.utf8))
+            event = try Self.decodeEvent(from: Data(string.utf8))
         case .data(let data):
-            return try Self.decodeEvent(from: data)
+            event = try Self.decodeEvent(from: data)
         @unknown default:
             throw StreamingError.unsupportedMessage
         }
+
+        if case .closed = event {
+            task.cancel(with: .normalClosure, reason: nil)
+            self.task = nil
+            isStopping = false
+        }
+
+        return event
     }
 }
 

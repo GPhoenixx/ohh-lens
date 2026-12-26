@@ -413,7 +413,8 @@ final class AppStoreTests: XCTestCase {
         let historyStore = HistoryStore(baseDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         let captureService = LoopbackCaptureService.testDouble(source: .systemAudio)
         let streamingClient = StubStreamingClient(
-            events: [.ready, .partial("hel"), .final("hello world"), .closed]
+            events: [.ready, .partial("hel")],
+            stopEvents: [.final("hello world"), .closed]
         )
 
         let store = AppStore(
@@ -441,8 +442,79 @@ final class AppStoreTests: XCTestCase {
 
         store.stopListening()
 
+        for _ in 0..<20 where store.backendStatusText != "Backend closed" {
+            await Task.yield()
+        }
+
         XCTAssertEqual(store.history.count, 1)
         XCTAssertEqual(store.history.first?.segments.first?.originalText, "hello world")
+    }
+
+    @MainActor
+    func test_stopListeningKeepsBackendTextVisibleWhileFinalEventsFinish() async {
+        let captureService = LoopbackCaptureService.testDouble(source: .systemAudio)
+        let streamingClient = StubStreamingClient(events: [.ready])
+        let store = AppStore(
+            historyStore: nil,
+            deviceCatalog: .init(
+                devices: [
+                    .init(id: "blackhole", name: "BlackHole 2ch", isInput: true)
+                ]
+            ),
+            audioCaptureServiceFactory: { _, _ in captureService },
+            streamingClientFactory: { streamingClient }
+        )
+
+        store.selectedSource = .systemAudio
+        store.selectedLoopbackDeviceID = "blackhole"
+        store.startListening()
+
+        for _ in 0..<10 where store.liveTranscriptState.phase != .streaming {
+            await Task.yield()
+        }
+
+        store.handleStreamingEvent(.partialSegment(segmentID: "seg-1", text: "text returned by backend"))
+        store.stopListening()
+
+        XCTAssertEqual(store.liveTranscriptState.phase, .stopping)
+        XCTAssertEqual(store.liveTranscriptState.visibleCaptionLines, ["text returned by backend"])
+        XCTAssertEqual(store.backendStatusText, "Finishing backend transcript")
+    }
+
+    @MainActor
+    func test_backendFinalAfterStopRemainsVisibleWhenBackendCloses() async {
+        let historyStore = HistoryStore(baseDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let captureService = LoopbackCaptureService.testDouble(source: .systemAudio)
+        let streamingClient = StubStreamingClient(events: [.ready], stopEvents: [.final("final words from backend"), .closed])
+
+        let store = AppStore(
+            historyStore: historyStore,
+            deviceCatalog: .init(
+                devices: [
+                    .init(id: "blackhole", name: "BlackHole 2ch", isInput: true)
+                ]
+            ),
+            audioCaptureServiceFactory: { _, _ in captureService },
+            streamingClientFactory: { streamingClient }
+        )
+
+        store.selectedSource = .systemAudio
+        store.selectedLoopbackDeviceID = "blackhole"
+        store.startListening()
+
+        for _ in 0..<10 where store.liveTranscriptState.phase != .streaming {
+            await Task.yield()
+        }
+
+        store.stopListening()
+
+        for _ in 0..<20 where store.backendStatusText != "Backend closed" {
+            await Task.yield()
+        }
+
+        XCTAssertEqual(store.liveTranscriptState.finalText, "final words from backend")
+        XCTAssertEqual(store.liveTranscriptState.visibleCaptionLines, ["final words from backend"])
+        XCTAssertEqual(store.history.first?.segments.first?.originalText, "final words from backend")
     }
 
     @MainActor
@@ -956,14 +1028,23 @@ final class AppStoreTests: XCTestCase {
     }
 
     @MainActor
-    func test_stopListeningReturnsToIdleState() {
-        let store = AppStore()
+    func test_stopListeningWaitsForBackendToFinish() {
+        let store = AppStore(
+            historyStore: nil,
+            permissionsService: TestPermissionsService(
+                snapshot: .init(microphonePermission: .granted)
+            ),
+            audioCaptureServiceFactory: { _, _ in TestAudioCaptureService(source: .microphone) },
+            streamingClientFactory: { StubStreamingClient(events: [.ready]) }
+        )
+        store.selectedSource = .microphone
         store.startListening()
 
         store.stopListening()
 
         XCTAssertFalse(store.isListening)
-        XCTAssertEqual(store.statusText, "Idle")
+        XCTAssertEqual(store.statusText, "Finishing transcript")
+        XCTAssertEqual(store.backendStatusText, "Finishing backend transcript")
     }
 
     @MainActor
@@ -1032,12 +1113,19 @@ private actor StubStreamingClient: FunASRStreamingServicing {
     }
 
     private var events: [FunASRStreamingEvent]
+    private var stopEvents: [FunASRStreamingEvent]
     private let startMode: StartMode
     private var sentAudioChunks: [Data] = []
     private var startContinuation: CheckedContinuation<Void, Never>?
+    private var eventContinuation: CheckedContinuation<Void, Never>?
 
-    init(events: [FunASRStreamingEvent], startMode: StartMode = .immediate) {
+    init(
+        events: [FunASRStreamingEvent],
+        startMode: StartMode = .immediate,
+        stopEvents: [FunASRStreamingEvent] = []
+    ) {
         self.events = events
+        self.stopEvents = stopEvents
         self.startMode = startMode
     }
 
@@ -1053,12 +1141,18 @@ private actor StubStreamingClient: FunASRStreamingServicing {
         sentAudioChunks.append(data)
     }
 
-    func stopSession() async {}
+    func stopSession() async {
+        events.append(contentsOf: stopEvents)
+        stopEvents.removeAll()
+        eventContinuation?.resume()
+        eventContinuation = nil
+    }
 
     func nextEvent() async throws -> FunASRStreamingEvent {
-        guard events.isEmpty == false else {
-            try await Task.sleep(nanoseconds: 60_000_000_000)
-            return .closed
+        while events.isEmpty {
+            await withCheckedContinuation { continuation in
+                eventContinuation = continuation
+            }
         }
 
         return events.removeFirst()
